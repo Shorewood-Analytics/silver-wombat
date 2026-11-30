@@ -392,6 +392,59 @@ try {
   check(await eventually(async () => (await field("Find in this file").count()) === 1), "Control+F opens it from a keyboard");
   await press("Close find");
 
+  // --- Undo and Redo, on the Editor tab ---
+  const tools = [await place("Undo the last change"), await place("Redo the change undone"), await place("Find in this file")];
+  check(tools.every((box) => box.height >= 48 && box.width >= 90) && tools.every((box, i) => tools.every((other, j) => i === j || apart(box, other))), "Undo, Redo and Find are three separate buttons on the Editor tab, each at least 48 high and 90 wide");
+  check(tools.every((box) => Math.abs(box.y - tools[0].y) < 2), "in one row, with nothing to open first");
+  await scan("editor with undo and redo");
+  // Type one character, then take it back and put it back, reading the saved
+  // file from the terminal each time. The terminal's first answer is a 1.
+  await field("Code editor, /app/main.py").dispatchEvent("click");
+  await eventually(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"));
+  await settle(300);
+  // A place Find left selected becomes a cursor, so the character is added, not swapped in.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("Q");
+  await settle(500);
+  const marks = async (expected) => {
+    await press("Terminal");
+    await typeInto("Command", "grep -c Q app/main.py");
+    await press("Run");
+    const said = await eventually(async () => (await heard("log")).join("\n").split("\n").filter((line) => /^[01]$/.test(line)).join("") === expected, 10_000);
+    await press("Editor");
+    return said;
+  };
+  check(await marks("1"), "a character typed in the editor is in the saved file");
+  await press("Undo the last change");
+  check(await marks("10"), "Undo takes it back, and the saved file follows");
+  await press("Redo the change undone");
+  check(await marks("101"), "Redo puts it back, and the saved file follows");
+  await press("Undo the last change");
+  check(await marks("1010"), "Undo again leaves the file as it was");
+  // A file nothing has been done to has nothing to take back or put back.
+  await press("Files");
+  await press("greet.py");
+  await settle(800);
+  await press("Undo the last change");
+  check(await counted("There is nothing more to undo."), "with nothing done to a file, Undo says there is nothing to undo");
+  await press("Redo the change undone");
+  check(await counted("There is nothing to redo."), "and Redo says there is nothing to redo");
+  await page.evaluate(() => document.activeElement?.blur());
+  await press("Undo the last change");
+  await page.keyboard.press("Tab");
+  check((await page.evaluate(() => document.activeElement?.tagName)) === "BUTTON", "Undo does not take the keyboard: Tab still reaches the page's buttons");
+  await press("Dismiss");
+  await press("Files");
+  // The file list marks a file that has changes.
+  await press("main.py  (edited)");
+  await settle(800);
+  check(await eventually(async () => (await field("Code editor, /app/main.py").count()) === 1), "going back to the file that was being edited opens it again");
+  // Leave the terminal as it was found, so what follows reads only its own output.
+  await press("Terminal");
+  await typeInto("Command", "clear");
+  await press("Run");
+  await settle(500);
+
   // --- Terminal ---
   await press("Terminal");
   await typeInto("Command", "grep -c 'smoke test' app/main.py && git status");

@@ -63,6 +63,8 @@ const KEY_GAP: f32 = 2.0;
 const KEY_EDGE: f32 = 4.0;
 /// Smallest height of anything tappable.
 const TAP: f32 = 48.0;
+const NOTHING_TO_UNDO: &str = "There is nothing more to undo.";
+const NOTHING_TO_REDO: &str = "There is nothing to redo.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -2591,11 +2593,32 @@ impl Ide {
     /// the last one taken back. The editor does it, without being focused, so
     /// no on-screen keyboard opens.
     fn undo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx).focus_handle(cx);
+        let (focus, before) = {
+            let editor = self.editor.read(cx);
+            (editor.focus_handle(cx), (editor.value(), editor.cursor()))
+        };
         if redo {
-            editor.dispatch_action(&Redo, window, cx);
+            focus.dispatch_action(&Redo, window, cx);
         } else {
-            editor.dispatch_action(&Undo, window, cx);
+            focus.dispatch_action(&Undo, window, cx);
+        }
+        // The editor replays the change before this returns. If neither the
+        // text nor the cursor moved there was nothing to replay.
+        let editor = self.editor.read(cx);
+        let nothing = (editor.value(), editor.cursor()) == before;
+        let message = if redo {
+            NOTHING_TO_REDO
+        } else {
+            NOTHING_TO_UNDO
+        };
+        if nothing {
+            self.notice = Some(message.to_owned());
+        } else if matches!(
+            self.notice.as_deref(),
+            Some(NOTHING_TO_UNDO | NOTHING_TO_REDO)
+        ) {
+            // That was about the other direction, or an earlier press.
+            self.notice = None;
         }
         cx.notify();
     }
@@ -2659,16 +2682,6 @@ impl Ide {
                         .named(format!("Replace all {}", places(found)))
                         .disabled(found == 0),
                     |this, _, cx| this.replace_all_asked(true, cx),
-                ))
-                .child(Self::tap(
-                    cx,
-                    Tap::new("undo", "Undo").named("Undo the last change"),
-                    |this, window, cx| this.undo(false, window, cx),
-                ))
-                .child(Self::tap(
-                    cx,
-                    Tap::new("redo", "Redo").named("Redo the change undone"),
-                    |this, window, cx| this.undo(true, window, cx),
                 )),
         ]
     }
@@ -3625,23 +3638,53 @@ impl Ide {
         v_flex()
             .size_full()
             .child(
-                h_flex()
+                v_flex()
                     .px_3()
                     .py_2()
                     .gap_2()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .items_center()
-                    .child(Self::say("file-name", Role::Section, path::display(&file)).flex_1())
                     .child(
-                        Self::say("file-state", Role::Status, state)
-                            .text_color(cx.theme().muted_foreground),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Self::say("file-name", Role::Section, path::display(&file))
+                                    .flex_1(),
+                            )
+                            .child(
+                                Self::say("file-state", Role::Status, state)
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
                     )
-                    .child(Self::tap(
-                        cx,
-                        Tap::new("search-open", "Find").named("Find in this file"),
-                        Self::open_search,
-                    )),
+                    // Always here, never only under Find: a switch, voice or
+                    // keyboard user has no gesture for undo, and a phone's
+                    // own undo does not reach the editor.
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Self::tap(
+                                cx,
+                                Tap::new("undo", "Undo")
+                                    .named("Undo the last change")
+                                    .fill(),
+                                |this, window, cx| this.undo(false, window, cx),
+                            ))
+                            .child(Self::tap(
+                                cx,
+                                Tap::new("redo", "Redo")
+                                    .named("Redo the change undone")
+                                    .fill(),
+                                |this, window, cx| this.undo(true, window, cx),
+                            ))
+                            .child(Self::tap(
+                                cx,
+                                Tap::new("search-open", "Find")
+                                    .named("Find in this file")
+                                    .fill(),
+                                Self::open_search,
+                            )),
+                    ),
             )
             .children(self.search_open.then(|| self.search_bar(cx)))
             .child(Self::code(
@@ -4405,6 +4448,12 @@ impl Tap {
 
     fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Shares its row equally with the other buttons in it.
+    fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
